@@ -1,96 +1,12 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Upload a PDF</title>
-    <style>
-      body {
-        margin: 0;
-        padding: 48px 24px;
-        background: #fff;
-        color: #111;
-        font-family: Arial, sans-serif;
-      }
-
-      main {
-        max-width: 480px;
-        margin: 0 auto;
-      }
-
-      h1 {
-        font-size: 24px;
-        font-weight: 400;
-      }
-
-      input {
-        display: block;
-        margin: 24px 0 16px;
-      }
-
-      button {
-        padding: 10px 16px;
-        border: 0;
-        border-radius: 4px;
-        background: #2563eb;
-        color: #fff;
-        font-size: 14px;
-        cursor: pointer;
-      }
-
-      button:disabled {
-        cursor: wait;
-        opacity: 0.7;
-      }
-
-      #status {
-        margin-top: 16px;
-        font-size: 14px;
-      }
-    </style>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PDF Q&amp;A</title>
   </head>
   <body>
-    <main>
-      <h1>Upload a PDF</h1>
-      <form id="upload-form">
-        <input id="pdf-file" name="file" type="file" accept="application/pdf,.pdf" required />
-        <button id="upload-button" type="submit">Upload PDF</button>
-      </form>
-      <p id="status" role="status" aria-live="polite"></p>
-    </main>
-
-    <script>
-      const BACKEND_UPLOAD_URL = "http://localhost:8000/upload";
-      const form = document.querySelector("#upload-form");
-      const fileInput = document.querySelector("#pdf-file");
-      const button = document.querySelector("#upload-button");
-      const status = document.querySelector("#status");
-
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const file = fileInput.files[0];
-        if (!file) return;
-
-        const data = new FormData();
-        data.append("file", file);
-        button.disabled = true;
-        status.textContent = "Uploading…";
-
-        try {
-          const response = await fetch(BACKEND_UPLOAD_URL, {
-            method: "POST",
-            body: data,
-          });
-          if (!response.ok) {
-            throw new Error(`Upload failed (${response.status}).`);
-          }
-          status.textContent = "PDF uploaded successfully.";
-        } catch (error) {
-          status.textContent = `${error.message} Check that the Python backend is running and allows this page to connect.`;
-        } finally {
-          button.disabled = false;
-        }
-      });
-    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
