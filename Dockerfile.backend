@@ -7,10 +7,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --default-timeout=300 torch --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir --default-timeout=300 -r requirements.txt
 
-# Copy backend source
 COPY main.py mcp_server.py ./
 
-# Ensure data directories exist
 RUN mkdir -p /app/qdrant_data /app/csv_data
 
 ENV DEVICE=cpu

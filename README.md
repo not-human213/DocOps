@@ -29,9 +29,9 @@ flowchart LR
 2. **Pre-flight tool pass (`/chat/stream`)**
    - Before asking the LLM anything, the backend opens an in-process MCP `Client(mcp)` and runs `search_docs` (top 5 hits) and `query_csv` so the model immediately knows what documents and spreadsheets exist for that user.
 3. **Two-stage retrieval (`mcp_server.py`)**
-   - `search_docs` embeds the query, fetches `limit * 3` dense matches from Qdrant scoped to the signed-in user, and reranks them with `cross-encoder/ms-marco-MiniLM-L6-v2`. It returns chunk IDs, filenames, and page numbers *without* raw text.
+   - `search_docs` embeds the query, fetches `limit * 3` dense matches from Qdrant scoped to the signed-in user, reranks them with `cross-encoder/ms-marco-MiniLM-L6-v2`, and removes exact duplicate chunk text. The chat pre-flight requests the top 5 results with their text so the model can use multiple chunks in one answer; standalone MCP searches omit text by default.
 4. **Agent loop with Ollama**
-   - The backend prompts Ollama (`qwen3:4b-instruct` by default) in JSON mode to either request another tool—typically `get_chunk` to pull the full text of a promising chunk—or return a final answer (up to `max_steps`, default `5`).
+   - The backend prompts Ollama (`qwen3:4b-instruct` by default) in JSON mode to answer from the retrieved chunk text or request another tool, such as `get_chunk` for an additional chunk (up to `max_steps`, default `5`).
 5. **Streaming & citations**
    - Tool status (`tool_call`, `tool_done`, `tool_error`), the answer (`token`), and matched `[1]` citation payloads (`citations`) stream over Server-Sent Events to the UI, where each citation renders as an expandable drawer showing filename, page numbers, chunk number, and source text.
 
@@ -100,8 +100,8 @@ Vite serves the frontend on `http://localhost:5173`, pointing to the backend on 
 
 ## Design Decisions
 
-- **Metadata-first retrieval (`search_docs` → `get_chunk`) instead of stuffing chunks into the prompt:**
-  `search_docs` deliberately omits chunk text and only returns chunk IDs, filenames, and page numbers. The model then calls `get_chunk` only for the chunks it actually wants to read. This keeps prompts small enough for a 4B local model (`qwen3:4b-instruct`) to stay focused and makes tool usage transparent in the UI.
+- **Bounded multi-chunk retrieval:**
+  Chat searches include the text of the top 5 reranked chunks, giving the model multiple relevant passages to work from without relying on it to make separate `get_chunk` calls. Standalone MCP searches remain metadata-only by default and can request text with `include_text`; `get_chunk` remains available for follow-up retrieval.
 - **Sharing one embedded Qdrant & model instance between FastAPI and MCP:**
   FastAPI mounts the MCP server (`mcp.streamable_http_app()`) at `/`, and `configure_retrieval()` hands the already-loaded embedder, reranker, and `QdrantClient` straight to `mcp_server.py`. That avoids loading the PyTorch models twice in RAM and prevents Qdrant's local file lock from colliding across processes—while still exposing a real authenticated `/mcp` endpoint for external MCP clients.
 - **Structured JSON-mode loop over native tool calling:**
@@ -133,8 +133,6 @@ Running `benchmark_device.py` directly on this project's models (`sentence-trans
 | **Total retrieval (query + rerank)** | **218.7** | **33.6** | **~6.5×** |
 
 Single-query embedding is slightly faster on CPU due to host-to-GPU transfer overhead, while batch chunk indexing and CrossEncoder reranking are ~8–9× faster on GPU—bringing total per-question retrieval time down to **~33.6 ms**.
-
-*(You can reproduce this on your own hardware or on a Colab/Kaggle T4 with `python benchmark_device.py`.)*
 
 ---
 

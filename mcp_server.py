@@ -1,4 +1,3 @@
-"""MCP tools for searching the PDF knowledge base and checking local CSV files."""
 
 import csv
 from contextvars import ContextVar
@@ -28,7 +27,7 @@ _reranker: CrossEncoder | None = None
 
 
 def configure_retrieval(model: SentenceTransformer, qdrant: QdrantClient, reranker: CrossEncoder) -> None:
-    """Share the app's model and Qdrant client to avoid opening the local DB twice."""
+    
     global _embedding_model, _qdrant, _reranker
     _reranker = reranker
     _embedding_model = model
@@ -42,7 +41,7 @@ def _require_retrieval() -> tuple[SentenceTransformer, QdrantClient]:
 
 
 def ranked_chunks(query: str, limit: int, document_id: str | None, user_id: str | None = None):
-    """Run two-stage retrieval: dense Qdrant search followed by CrossEncoder reranking."""
+
     query = query.strip()
     if not query:
         raise ValueError("query cannot be blank")
@@ -51,7 +50,6 @@ def ranked_chunks(query: str, limit: int, document_id: str | None, user_id: str 
 
     model, qdrant = _require_retrieval()
 
-    # Stage 1: embed the query and fetch top (limit * 3) vector matches scoped by user/document.
     vector = model.encode(query, show_progress_bar=False, normalize_embeddings=True)
     conditions = []
     if document_id:
@@ -73,10 +71,21 @@ def ranked_chunks(query: str, limit: int, document_id: str | None, user_id: str 
     if _reranker is None:
         raise RuntimeError("Reranker has not been initialized.")
 
-    # Stage 2: score each (query, chunk_text) pair with the CrossEncoder and keep the top limit.
     pairs = [(query, (hit.payload or {}).get("text", "")) for hit in hits]
     scores = _reranker.predict(pairs, batch_size=8, show_progress_bar=False)
-    return sorted(zip(hits, scores), key=lambda item: item[1], reverse=True)[:limit]
+    ranked = sorted(zip(hits, scores), key=lambda item: item[1], reverse=True)
+    unique = []
+    seen_text = set()
+    for hit, score in ranked:
+        normalized_text = " ".join((hit.payload or {}).get("text", "").split()).casefold()
+        if normalized_text and normalized_text in seen_text:
+            continue
+        if normalized_text:
+            seen_text.add(normalized_text)
+        unique.append((hit, score))
+        if len(unique) == limit:
+            break
+    return unique
 
 
 def _chunk_payload(point, *, include_text: bool = True, **extra) -> dict:
@@ -94,11 +103,17 @@ def _chunk_payload(point, *, include_text: bool = True, **extra) -> dict:
 
 
 @mcp.tool()
-def search_docs(query: str, limit: int = 5, document_id: str | None = None, user_id: str | None = None) -> dict:
-    """Check if matching PDF chunks exist and return their chunk IDs, filenames, and metadata."""
+def search_docs(
+    query: str,
+    limit: int = 5,
+    document_id: str | None = None,
+    user_id: str | None = None,
+    include_text: bool = False,
+) -> dict:
+
     user_id = auth_user_id.get() or user_id
     results = [
-        _chunk_payload(point, include_text=False, score=point.score, rerank_score=float(score))
+        _chunk_payload(point, include_text=include_text, score=point.score, rerank_score=float(score))
         for point, score in ranked_chunks(query, limit, document_id, user_id)
     ]
     return {"has_docs": bool(results), "results": results}
@@ -106,7 +121,7 @@ def search_docs(query: str, limit: int = 5, document_id: str | None = None, user
 
 @mcp.tool()
 def get_chunk(chunk_id: str, user_id: str | None = None) -> dict:
-    """Retrieve the full text and metadata for a chunk ID from search_docs."""
+
     user_id = auth_user_id.get() or user_id
     _, qdrant = _require_retrieval()
     points = qdrant.retrieve(
@@ -126,7 +141,7 @@ def get_chunk(chunk_id: str, user_id: str | None = None) -> dict:
 
 @mcp.tool()
 def query_csv(user_id: str | None = None) -> dict:
-    """Check if any CSV files exist in csv_data and list their filenames and column names."""
+
     user_id = auth_user_id.get() or user_id
     directory = CSV_DIRECTORY / user_id
     if not directory.is_dir():

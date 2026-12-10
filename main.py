@@ -32,17 +32,15 @@ import requests
 from sentence_transformers import SentenceTransformer, CrossEncoder
 import torch
 
-# Load local configuration before model clients are initialized.
 load_dotenv(Path(__file__).with_name(".env"))
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L6-v2"
-# Auto-uses GPU ("cuda") when available and falls back to CPU. Uncomment a line below to force one:
+
 DEVICE = os.getenv("DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
-# DEVICE = "cpu"
-# DEVICE = "cuda"
+
 QDRANT_PATH = Path(__file__).parent / "qdrant_data"
 AUTH_DB_PATH = Path(__file__).parent / "users.sqlite3"
 basic_scheme = HTTPBasic(auto_error=False)
@@ -54,14 +52,14 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b-instruct")
 OLLAMA_CONTEXT_LENGTH = int(os.getenv("OLLAMA_CONTEXT_LENGTH", "16384"))
 
 AGENT_TOOL_DESCRIPTIONS = {
-    "search_docs": "Check matching uploaded PDFs and return chunk IDs, filenames, and metadata (no text). Args: query (required), limit (optional, 1-20), document_id (optional).",
+    "search_docs": "Search uploaded PDFs and return matching chunk IDs, filenames, and metadata; optionally include chunk text. Args: query (required), limit (optional, 1-20), document_id (optional), include_text (optional).",
     "get_chunk": "Retrieve the full text of a PDF chunk. Args: chunk_id (required, from search_docs).",
     "query_csv": "Check if any CSV files exist under csv_data/ and list their filenames and column names. Takes no arguments.",
 }
 
 
 def call_ollama(prompt: str, *, json_mode: bool = False) -> str:
-    """Call the configured Ollama /api/generate endpoint."""
+
     payload = {
         "model": OLLAMA_MODEL,
         "prompt": prompt,
@@ -115,7 +113,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-# Allows the local HTML frontend to call this API during development.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -199,7 +196,7 @@ AGENT_SYSTEM_INSTRUCTION = (
 
 
 def extract_pdf_chunks(contents: bytes) -> tuple[list[str], list[list[int]]]:
-    """Read PDF pages, split text into overlapping chunks, and track each chunk's page numbers."""
+
     try:
         reader = PdfReader(BytesIO(contents))
         parts, page_ranges = [], []
@@ -279,7 +276,7 @@ async def upload_pdf(file: UploadFile = File(...), user_id: str = Depends(curren
 
 @app.post("/upload/csv")
 async def upload_csv(file: UploadFile = File(...), user_id: str = Depends(current_user)):
-    """Validate a CSV upload and save it in the user's csv_data folder."""
+
     filename = Path(file.filename or "").name
     if not filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a .csv file.")
@@ -305,12 +302,12 @@ async def upload_csv(file: UploadFile = File(...), user_id: str = Depends(curren
 
 
 def sse(event: str, data: dict) -> str:
-    """Format one Server-Sent Events frame."""
+    
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
 
 
 def register_citation(sources_by_id: dict[str, dict], record: dict) -> dict:
-    """Assign or reuse a stable [N] citation label for a PDF chunk."""
+
     source_key = str(record.get("chunk_id") or "").strip()
     if source_key not in sources_by_id:
         sources_by_id[source_key] = {
@@ -324,7 +321,7 @@ def register_citation(sources_by_id: dict[str, dict], record: dict) -> dict:
 
 
 def format_tool_summary(tool_name: str, payload: dict) -> str:
-    """Return a short UI status message for a completed MCP tool call."""
+    
     if tool_name == "search_docs":
         count = len(payload.get("results", []))
         return f"Found {count} relevant PDF chunk{'s' if count != 1 else ''}."
@@ -345,7 +342,7 @@ async def execute_mcp_tool(
     step: int,
     sources_by_id: dict[str, dict],
 ) -> tuple[dict, str]:
-    """Call an MCP tool and return (result_payload, tool_done_or_tool_error_sse)."""
+    
     try:
         result = await mcp_client.call_tool(tool_name, arguments)
         text = "\n".join(getattr(b, "text", "") for b in (result.content or []) if getattr(b, "text", "")).strip()
@@ -370,7 +367,7 @@ async def execute_mcp_tool(
 
 
 def build_agent_prompt(question: str, history: list[dict], can_use_tools: bool) -> str:
-    """Build the JSON tool-or-answer prompt for Ollama."""
+
     return (
         f"{AGENT_SYSTEM_INSTRUCTION}\n"
         'Return exactly one JSON object: either {"action":"tool","name":<tool>,"arguments":{...}} '
@@ -379,10 +376,10 @@ def build_agent_prompt(question: str, history: list[dict], can_use_tools: bool) 
         f"Tool calls allowed: {can_use_tools}.\n"
         f"Question: {question}\n"
         f"Tool history: {json.dumps(history, ensure_ascii=False, default=str)}\n"
-        "PDF chunk metadata (search_docs: has_docs, chunk_id, filename, page_numbers—NO text) and CSV metadata "
+        "PDF search results include full text for the top matching chunks, with chunk_id, filename, and page_numbers, and CSV metadata "
         "(query_csv: has_csv_files, filenames, column names) have been checked. "
-        "If the question asks about PDF content, call get_chunk with a chunk_id from search_docs to read the full text "
-        "before answering. Consider ALL relevant uploaded PDFs and CSVs from tool history when answering. "
+        "Use all relevant PDF chunk text from tool history before answering; call get_chunk only if you need a chunk "
+        "that is not already included. Consider ALL relevant uploaded PDFs and CSVs from tool history when answering. "
         "query_csv only checks if CSV files exist and lists their filenames and column names—it does not read CSV rows, "
         "so say when row-level CSV data or calculations are unavailable. Name CSV sources by filename. "
         "Use only tool results and ALWAYS cite every supporting PDF chunk inline in your answer with its "
@@ -391,7 +388,7 @@ def build_agent_prompt(question: str, history: list[dict], can_use_tools: bool) 
 
 
 def parse_agent_decision(raw: str) -> dict | None:
-    """Parse Ollama's JSON decision, returning None if the model returned plain text."""
+
     try:
         clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
         decoded = json.loads(clean)
@@ -414,9 +411,9 @@ async def chat_stream(request: AgentChatRequest, user_id: str = Depends(current_
 
         try:
             async with Client(mcp) as mcp_client:
-                # Step 1 & 2: always check uploaded PDFs and CSVs before asking Ollama.
+
                 for tool_name, public_args in (
-                    ("search_docs", {"query": question, "limit": 5}),
+                    ("search_docs", {"query": question, "limit": 5, "include_text": True}),
                     ("query_csv", {}),
                 ):
                     if tool_steps >= request.max_steps:
@@ -429,7 +426,6 @@ async def chat_stream(request: AgentChatRequest, user_id: str = Depends(current_
                     yield done_event
                     history.append({"tool": tool_name, "result": tool_result})
 
-                # Agent loop: let Ollama call more tools (e.g. get_chunk) or return a final answer.
                 answer = ""
                 for _ in range(request.max_steps + 1):
                     can_use_tools = tool_steps < request.max_steps
@@ -474,7 +470,6 @@ async def chat_stream(request: AgentChatRequest, user_id: str = Depends(current_
                     )
                     answer = await run_in_threadpool(call_ollama, final_prompt)
 
-                # Ollama uses stream=False, so its completed answer is emitted as one SSE token.
                 if answer:
                     yield sse("token", {"text": answer})
 
@@ -521,5 +516,4 @@ async def authenticated_mcp_app(scope, receive, send):
         auth_user_id.reset(ctx_token)
 
 
-# Mount MCP after REST routes so FastAPI endpoints remain reachable.
 app.mount("/", authenticated_mcp_app)
