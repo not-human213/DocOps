@@ -163,11 +163,6 @@ textarea {
   font-size: 12px;
 }
 
-.tool-name {
-  color: #343943;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-}
-
 .tool-summary {
   color: #777b83;
 }

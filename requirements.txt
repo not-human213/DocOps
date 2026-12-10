@@ -4,7 +4,6 @@ python-multipart
 pypdf
 sentence-transformers
 qdrant-client
-google-genai
 python-dotenv
 requests
 mcp>=2.0,<3.0
