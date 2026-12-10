@@ -3,3 +3,4 @@ node_modules/
 dist/
 .env
 benchmark_device.py
+csv_data
