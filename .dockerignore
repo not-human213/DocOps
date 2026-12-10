@@ -1,0 +1,9 @@
+.git
+.venv
+node_modules
+dist
+__pycache__
+.env
+qdrant_data
+csv_data
+users.sqlite3
