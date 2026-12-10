@@ -1,0 +1,32 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=qwen3:4b-instruct
+      - OLLAMA_CONTEXT_LENGTH=16384
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./qdrant_data:/app/qdrant_data
+      - ./csv_data:/app/csv_data
+      - ./users.sqlite3:/app/users.sqlite3
+      - hf_cache:/root/.cache/huggingface
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  hf_cache:
