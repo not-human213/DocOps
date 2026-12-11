@@ -39,7 +39,7 @@ CHUNK_OVERLAP = 200
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
-DEVICE = os.getenv("DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = "cpu"
 
 QDRANT_PATH = Path(__file__).parent / "qdrant_data"
 AUTH_DB_PATH = Path(__file__).parent / "users.sqlite3"
