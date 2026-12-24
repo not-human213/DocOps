@@ -1,8 +1,5 @@
 import json
-import hashlib
 import csv
-import secrets
-import sqlite3
 import logging
 import os
 import re
@@ -13,11 +10,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, Depends
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from dotenv import load_dotenv
+from auth import current_user, initialize_db, router as auth_router
 from mcp import Client
 from mcp_server import COLLECTION_NAME, CSV_DIRECTORY, auth_user_id, configure_retrieval, mcp
 from qdrant_client import QdrantClient
@@ -42,14 +39,7 @@ RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L6-v2"
 DEVICE = os.getenv("DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 
 QDRANT_PATH = Path(__file__).parent / "qdrant_data"
-AUTH_DB_PATH = Path(__file__).parent / "users.sqlite3"
-basic_scheme = HTTPBasic(auto_error=False)
-OLLAMA_BASE_URL = os.getenv(
-    "OLLAMA_BASE_URL",
-    "http://localhost:11434",
-).rstrip("/")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b-instruct")
-OLLAMA_CONTEXT_LENGTH = int(os.getenv("OLLAMA_CONTEXT_LENGTH", "16384"))
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 AGENT_TOOL_DESCRIPTIONS = {
     "search_docs": "Search uploaded PDFs and return matching chunk IDs, filenames, and metadata; optionally include chunk text. Args: query (required), limit (optional, 1-20), document_id (optional), include_text (optional).",
@@ -58,27 +48,32 @@ AGENT_TOOL_DESCRIPTIONS = {
 }
 
 
-def call_ollama(prompt: str, *, json_mode: bool = False) -> str:
-
-    payload = {
-        "model": OLLAMA_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"num_ctx": OLLAMA_CONTEXT_LENGTH},
-    }
+def call_gemini(prompt: str, *, json_mode: bool = False) -> str:
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Set GEMINI_API_KEY in your local environment.")
+    if not re.fullmatch(r"[a-zA-Z0-9._-]+", GEMINI_MODEL):
+        raise RuntimeError("Invalid GEMINI_MODEL.")
+    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
     if json_mode:
-        payload["format"] = "json"
-
-    response = requests.post(
-        f"{OLLAMA_BASE_URL}/api/generate",
-        json=payload,
-        timeout=(10, 180),
-    )
-    response.raise_for_status()
-    result = response.json()
-    if "response" not in result:
-        raise RuntimeError("Ollama response did not contain a 'response' field.")
-    return result["response"]
+        payload["generationConfig"] = {"responseMimeType": "application/json"}
+    try:
+        response = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            headers={"x-goog-api-key": key},
+            json=payload,
+            timeout=(10, 180),
+        )
+        if not response.ok:
+            raise RuntimeError(f"Gemini request failed (HTTP {response.status_code}).")
+        result = response.json()
+        parts = result["candidates"][0]["content"]["parts"]
+        answer = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+        if not answer:
+            raise RuntimeError("Gemini returned no text.")
+        return answer
+    except (requests.RequestException, KeyError, IndexError, ValueError):
+        raise RuntimeError("Gemini request failed or returned no usable response.") from None
 
 
 @asynccontextmanager
@@ -91,10 +86,7 @@ async def lifespan(app: FastAPI):
         SentenceTransformer, EMBEDDING_MODEL_NAME, device=DEVICE
     )
     app.state.qdrant = QdrantClient(path=str(QDRANT_PATH))
-    with sqlite3.connect(AUTH_DB_PATH) as connection:
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash BLOB NOT NULL)"
-        )
+    initialize_db()
     if not app.state.qdrant.collection_exists(COLLECTION_NAME):
         app.state.qdrant.create_collection(
             collection_name=COLLECTION_NAME,
@@ -113,9 +105,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+app.include_router(auth_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
     expose_headers=["Mcp-Session-Id"],
@@ -125,56 +118,6 @@ app.add_middleware(
 class AgentChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     max_steps: int = Field(default=5, ge=2, le=8)
-
-
-class AuthRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=80)
-    password: str = Field(min_length=4, max_length=200)
-
-
-def _hash_password(password: str) -> bytes:
-    return hashlib.sha256(password.encode("utf-8")).digest()
-
-
-def _authenticate_user(username: str, password: str) -> str | None:
-    with sqlite3.connect(AUTH_DB_PATH) as connection:
-        row = connection.execute(
-            "SELECT user_id, password_hash FROM users WHERE username = ?",
-            (username.strip().casefold(),),
-        ).fetchone()
-    if row is None or not secrets.compare_digest(_hash_password(password), row[1]):
-        return None
-    return row[0]
-
-
-def current_user(credentials: HTTPBasicCredentials | None = Depends(basic_scheme)) -> str:
-    if credentials is None:
-        raise HTTPException(status_code=401, detail="Sign in to continue.")
-    user_id = _authenticate_user(credentials.username, credentials.password)
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="Incorrect username or password.")
-    return user_id
-
-
-@app.post("/auth/register")
-async def register(request: AuthRequest):
-    username = request.username.strip().casefold()
-    digest = _hash_password(request.password)
-    user_id = str(uuid4())
-    try:
-        with sqlite3.connect(AUTH_DB_PATH) as connection:
-            connection.execute("INSERT INTO users (user_id, username, password_hash) VALUES (?, ?, ?)", (user_id, username, digest))
-    except sqlite3.IntegrityError as exc:
-        raise HTTPException(status_code=409, detail="That username is already registered.") from exc
-    return {"username": username}
-
-
-@app.post("/auth/login")
-async def login(request: AuthRequest):
-    username = request.username.strip().casefold()
-    if _authenticate_user(username, request.password) is None:
-        raise HTTPException(status_code=401, detail="Incorrect username or password.")
-    return {"username": username}
 
 
 AGENT_SYSTEM_INSTRUCTION = (
@@ -430,7 +373,7 @@ async def chat_stream(request: AgentChatRequest, user_id: str = Depends(current_
                 for _ in range(request.max_steps + 1):
                     can_use_tools = tool_steps < request.max_steps
                     raw = await run_in_threadpool(
-                        call_ollama,
+                        call_gemini,
                         build_agent_prompt(question, history, can_use_tools),
                         json_mode=True,
                     )
@@ -468,7 +411,7 @@ async def chat_stream(request: AgentChatRequest, user_id: str = Depends(current_
                         f"Question: {question}\n"
                         f"Tool history: {json.dumps(history, ensure_ascii=False, default=str)}"
                     )
-                    answer = await run_in_threadpool(call_ollama, final_prompt)
+                    answer = await run_in_threadpool(call_gemini, final_prompt)
 
                 if answer:
                     yield sse("token", {"text": answer})
@@ -492,14 +435,13 @@ mcp_http_app = mcp.streamable_http_app()
 
 
 async def authenticated_mcp_app(scope, receive, send):
-    """Require valid HTTP Basic credentials for /mcp requests and bind auth_user_id."""
+    """Require a valid session or HTTP Basic credentials for /mcp requests and bind auth_user_id."""
     if scope["type"] != "http":
         await mcp_http_app(scope, receive, send)
         return
 
-    credentials = await basic_scheme(Request(scope, receive))
     try:
-        mcp_user_id = current_user(credentials)
+        mcp_user_id = await run_in_threadpool(current_user, Request(scope, receive))
     except HTTPException as exc:
         response = JSONResponse(
             {"detail": exc.detail},

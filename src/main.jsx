@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-const API_BASE_URL = "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+sessionStorage.removeItem("docops_auth"); // Remove credentials saved by older clients.
+
+class SessionExpired extends Error {}
 
 function readableApiError(detail) {
   if (Array.isArray(detail)) {
@@ -80,6 +83,7 @@ async function streamChat(question, authHeader, onEvent) {
     headers: { "Content-Type": "application/json", Authorization: authHeader },
     body: JSON.stringify({ question }),
   });
+  if (response.status === 401) throw new SessionExpired();
   if (!response.ok) {
     const result = await response.json();
     throw new Error(result.detail || `Question failed (${response.status}).`);
@@ -124,8 +128,10 @@ function AuthScreen({ authMode, setAuthMode, username, setUsername, password, se
   return (
     <form className="auth-form" onSubmit={onSubmit}>
       <h1>{authMode === "login" ? "Sign in" : "Create account"}</h1>
-      <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" minLength={3} required />
-      <input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" type="password" required />
+      <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" autoComplete="username" minLength={authMode === "register" ? 3 : 1} maxLength={80} required />
+      <input value={password} onChange={(e) => setPassword(e.target.value)} placeholder={authMode === "register" ? "Password (12+ characters)" : "Password"}
+        autoComplete={authMode === "register" ? "new-password" : "current-password"}
+        minLength={authMode === "register" ? 12 : 1} maxLength={200} type="password" required />
       {error && <p role="alert">{error}</p>}
       <button className="send-button" type="submit">{authMode === "login" ? "Sign in" : "Register"}</button>
       <button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
@@ -183,7 +189,7 @@ function App() {
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [messages, setMessages] = useState([]);
-  const [authHeader, setAuthHeader] = useState(() => sessionStorage.getItem("docops_auth") || "");
+  const [authHeader, setAuthHeader] = useState(() => sessionStorage.getItem("docops_session") || "");
   const [authMode, setAuthMode] = useState("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -213,13 +219,37 @@ function App() {
         setUploadStatus(readableApiError(result.detail));
         return;
       }
-      const bytes = new TextEncoder().encode(`${trimmedUser}:${password}`);
-      const header = `Basic ${btoa(String.fromCharCode(...bytes))}`;
-      sessionStorage.setItem("docops_auth", header);
+      if (!result.access_token) throw new Error("Missing session token.");
+      const header = `Bearer ${result.access_token}`;
+      sessionStorage.setItem("docops_session", header);
       setAuthHeader(header);
       setPassword("");
     } catch (error) {
       setUploadStatus(`Could not reach the server: ${error.message}`);
+    }
+  }
+
+  function clearSession(message = "") {
+    sessionStorage.removeItem("docops_session");
+    setAuthHeader("");
+    setAuthMode("login");
+    setMessages([]);
+    setQuestion("");
+    setUsername("");
+    setPassword("");
+    setUploadStatus(message);
+  }
+
+  async function signOut() {
+    clearSession();
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: authHeader },
+      });
+      if (!response.ok) throw new Error();
+    } catch {
+      setUploadStatus("Signed out locally. The server session may remain active until expiry.");
     }
   }
 
@@ -240,6 +270,7 @@ function App() {
         headers: { Authorization: authHeader },
         body: formData,
       });
+      if (response.status === 401) return clearSession("Session expired. Please sign in again.");
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || `Upload failed (${response.status}).`);
       const details = fileType === "csv" && result.columns?.length
@@ -273,6 +304,7 @@ function App() {
         );
       });
     } catch (error) {
+      if (error instanceof SessionExpired) return clearSession("Session expired. Please sign in again.");
       setMessages((current) =>
         current.map((message) => (message.id === id ? { ...message, answer: `Error: ${error.message}` } : message)),
       );
@@ -302,7 +334,7 @@ function App() {
           />
         ) : (
           <>
-            <button type="button" onClick={() => { sessionStorage.removeItem("docops_auth"); setAuthHeader(""); setMessages([]); }}>
+            <button type="button" onClick={signOut} disabled={uploading}>
               Sign out
             </button>
             <section

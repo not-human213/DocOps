@@ -1,6 +1,40 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python
 .venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+
+# Frontend
 node_modules/
 dist/
-.env
-benchmark_device.py
-csv_data
+.vite/
+*.log
+
+# Local data and uploads
+*.sqlite*
+*.db
+*.db-*
+/qdrant_data/
+/csv_data/*
+!/csv_data/.gitkeep
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Retired Dockerfile copies
+/Dockerfile.backend.txt
+/Dockerfile.frontend.md

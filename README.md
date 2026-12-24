@@ -1,8 +1,8 @@
 # DocOps
 
-A local-first document Q&A copilot that lets you upload PDFs and CSVs, search them with two-stage vector retrieval + reranking, and get streamed answers with inline page citations—powered by an embedded MCP server and a local Ollama model.
+A document Q&A copilot that lets you upload PDFs and CSVs, search them with two-stage vector retrieval + reranking, and get streamed answers with inline page citations—powered by an embedded MCP server and a Google Gemini for answer generation.
 
-Built to run completely on your own machine without sending documents to external LLM APIs.
+Embeddings, retrieval and storage run locally. Questions and retrieved excerpts are sent to the Gemini API for generation. Review document sensitivity and Google API data terms before use.
 
 ---
 
@@ -12,10 +12,10 @@ DocOps is split into a thin React UI and a single FastAPI backend that hosts bot
 
 ```mermaid
 flowchart LR
-    UI["React + Vite UI<br/>(src/main.jsx)"] -->|HTTP Basic + REST / SSE| API["FastAPI Backend<br/>(main.py)"]
+    UI["React + Vite UI<br/>(src/main.jsx)"] -->|Bearer + REST / SSE| API["FastAPI Backend<br/>(main.py)"]
     API -->|In-process MCP Client| MCP["MCP Server (/mcp)<br/>(mcp_server.py)"]
     API -->|auth| SQLite[("users.sqlite3")]
-    API -->|POST /api/generate| Ollama["Ollama<br/>(qwen3:4b-instruct)"]
+    API -->|generateContent| Gemini["Google Gemini"]
     MCP -->|dense search| Qdrant[("Qdrant Local<br/>(qdrant_data/)")]
     MCP -->|embed + rerank| Models["SentenceTransformer +<br/>CrossEncoder"]
     MCP -->|read headers| CSV[("csv_data/&lt;user_id&gt;/")]
@@ -30,8 +30,8 @@ flowchart LR
    - Before asking the LLM anything, the backend opens an in-process MCP `Client(mcp)` and runs `search_docs` (top 5 hits) and `query_csv` so the model immediately knows what documents and spreadsheets exist for that user.
 3. **Two-stage retrieval (`mcp_server.py`)**
    - `search_docs` embeds the query, fetches `limit * 3` dense matches from Qdrant scoped to the signed-in user, reranks them with `cross-encoder/ms-marco-MiniLM-L6-v2`, and removes exact duplicate chunk text. The chat pre-flight requests the top 5 results with their text so the model can use multiple chunks in one answer; standalone MCP searches omit text by default.
-4. **Agent loop with Ollama**
-   - The backend prompts Ollama (`qwen3:4b-instruct` by default) in JSON mode to answer from the retrieved chunk text or request another tool, such as `get_chunk` for an additional chunk (up to `max_steps`, default `5`).
+4. **Agent loop with Gemini**
+   - The backend prompts Gemini in JSON mode to answer from the retrieved chunk text or request another tool, such as `get_chunk` for an additional chunk (up to `max_steps`, default `5`).
 5. **Streaming & citations**
    - Tool status (`tool_call`, `tool_done`, `tool_error`), the answer (`token`), and matched `[1]` citation payloads (`citations`) stream over Server-Sent Events to the UI, where each citation renders as an expandable drawer showing filename, page numbers, chunk number, and source text.
 
@@ -41,29 +41,30 @@ flowchart LR
 
 ### Prerequisites
 
-- **Ollama** installed and running locally with the default model pulled:
-  ```bash
-  ollama pull qwen3:4b-instruct
-  ```
-- **Docker Desktop** (for Compose), **or** **Python 3.12+** and **Node.js 20+** (for running directly on your machine).
+- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
+- **Docker Desktop** (Compose 2.24+ and Python for the file setup step), **or** **Python 3.12+** and **Node.js 20+** (for running directly on your machine).
 
 ### Option 1: Docker Compose (recommended)
 
-1. Make sure Ollama is running on your host (`http://localhost:11434`).
-2. Create a `.env` file in the repo root if you want to pass optional settings like `HF_TOKEN` (faster HuggingFace downloads) or override defaults:
+1. Obtain a Gemini API key from Google AI Studio.
+2. Copy `.env.example` to `.env` and set your key locally:
    ```env
-   HF_TOKEN=your_huggingface_token_optional
+   GEMINI_API_KEY=your_key_here
+   GEMINI_MODEL=gemini-2.5-flash
    ```
-3. Build and start both containers:
+3. On a fresh clone, create the SQLite file before Compose binds it. This command preserves an existing database.
+   ```bash
+   python -c "from pathlib import Path; Path('users.sqlite3').touch(exist_ok=True)"
+   ```
+4. Build and start both containers:
    ```bash
    docker compose up --build
    ```
-4. Open the app:
+5. Open the app:
    - **Frontend:** `http://localhost:5173`
    - **Backend API & MCP endpoint:** `http://localhost:8000` (MCP at `http://localhost:8000/mcp`)
 
 > **Notes for Docker users:**
-> - `docker-compose.yml` points `OLLAMA_BASE_URL` at `http://host.docker.internal:11434` so the backend container talks to Ollama on your host (giving you host GPU acceleration on Windows/macOS).
 > - Your Qdrant index (`qdrant_data/`), uploaded CSVs (`csv_data/`), and user database (`users.sqlite3`) are bind-mounted so data persists across restarts, and HuggingFace model weights are cached in the `hf_cache` volume.
 > - Because Qdrant runs in embedded local mode (`qdrant_data/.lock`), stop any local `uvicorn` process before starting the Docker backend.
 
@@ -82,7 +83,15 @@ uvicorn main:app --reload
 npm install
 npm run dev
 ```
-Vite serves the frontend on `http://localhost:5173`, pointing to the backend on `http://localhost:8000`.
+Vite serves the frontend on `http://localhost:5173`. Set `VITE_API_BASE_URL` before starting Vite to override the default API URL of `http://localhost:8000`.
+
+### Accounts and sessions
+
+- Register with a 3–80 character username and a 12–200 character password. Usernames are case-insensitive and cannot contain a colon.
+- DocOps stores Argon2id password hashes. A successful password login upgrades an older SHA-256 hash in place and preserves the account ID and documents. Existing passwords still work.
+- `POST /auth/register` and `POST /auth/login` return an eight-hour bearer token. The browser keeps it in tab session storage. SQLite stores its digest. `POST /auth/logout` revokes the supplied token. Closing the tab alone leaves the server session valid until expiry.
+- The API and MCP also accept HTTP Basic for existing clients. Compose publishes both services on loopback. Keep this setup local.
+- Run `python -m unittest discover -s tests -v` to exercise authentication with temporary databases. Local databases, uploads, indexes and environment files are ignored by Git.
 
 ### Configuration
 
@@ -90,9 +99,8 @@ Vite serves the frontend on `http://localhost:5173`, pointing to the backend on 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL (`http://host.docker.internal:11434` in Compose) |
-| `OLLAMA_MODEL` | `qwen3:4b-instruct` | Chat/agent model used in `/chat/stream` |
-| `OLLAMA_CONTEXT_LENGTH` | `16384` | Context window (`num_ctx`) passed to Ollama |
+| `GEMINI_API_KEY` | Required | Server-side Google AI Studio API key |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model for agent and answer generation |
 | `DEVICE` | Auto (`cuda` if available, else `cpu`) | Device for `SentenceTransformer` and `CrossEncoder` |
 | `HF_TOKEN` | *(optional)* | HuggingFace token to avoid unauthenticated download rate limits |
 
@@ -105,9 +113,9 @@ Vite serves the frontend on `http://localhost:5173`, pointing to the backend on 
 - **Sharing one embedded Qdrant & model instance between FastAPI and MCP:**
   FastAPI mounts the MCP server (`mcp.streamable_http_app()`) at `/`, and `configure_retrieval()` hands the already-loaded embedder, reranker, and `QdrantClient` straight to `mcp_server.py`. That avoids loading the PyTorch models twice in RAM and prevents Qdrant's local file lock from colliding across processes—while still exposing a real authenticated `/mcp` endpoint for external MCP clients.
 - **Structured JSON-mode loop over native tool calling:**
-  Small local models can be inconsistent with native function-calling schemas. Driving `/api/generate` with `format: "json"` and a tiny two-action contract (`{"action": "tool", ...}` vs `{"action": "final", ...}`), plus a plain-text fallback when JSON parsing fails, turned out to be much more reliable than relying on model-specific tool-call templates. The trade-off is that `call_ollama` uses `stream=False`, so the final answer renders all at once after tool steps finish streaming.
-- **Zero-infrastructure local persistence:**
-  Embedded Qdrant (`qdrant_data/`), SQLite (`users.sqlite3`), and per-user folders (`csv_data/<user_id>/`) mean anyone can clone the repo and run it without provisioning Postgres, Redis, or a separate Qdrant server. The trade-off is single-process locking on `qdrant_data/` and simple SHA-256 password hashing in `users.sqlite3` that would need hardening before multi-tenant production use.
+  Small local models can be inconsistent with native function-calling schemas. Using Gemini with `responseMimeType: "application/json"` and a tiny two-action contract (`{"action": "tool", ...}` vs `{"action": "final", ...}`), plus a plain-text fallback when JSON parsing fails, turned out to be much more reliable than relying on model-specific tool-call templates. The final answer currently renders all at once after tool steps finish streaming.
+- **Local persistence:**
+  Embedded Qdrant (`qdrant_data/`), SQLite (`users.sqlite3`), and per-user folders (`csv_data/<user_id>/`) mean anyone can clone the repo and run it without provisioning Postgres, Redis, or a separate Qdrant server. Embedded Qdrant permits one process at a time to access the index.
 - **Strict boundaries on `query_csv`:**
   Right now `query_csv` only checks whether CSV files exist and inspects their filenames and column headers—it does not execute code or pull rows into context. Rather than letting the model guess values, the agent instruction explicitly requires it to state when row-level calculations aren't available.
 
@@ -139,7 +147,7 @@ Single-query embedding is slightly faster on CPU due to host-to-GPU transfer ove
 ## What I Would Do Next
 
 1. **Add real CSV querying (read-only DuckDB / SQL tool):** Upgrade `query_csv`—or add a `run_csv_sql` MCP tool backed by DuckDB—so the agent can run safe `SELECT` aggregations, filters, and joins across uploaded CSVs instead of only reading column names.
-2. **True token-by-token answer streaming:** Switch the final Ollama turn in `/chat/stream` to `stream=True` so users see words appear immediately rather than waiting for the full completion.
-3. **Production-ready auth & frontend config:** Replace raw SHA-256 password hashing in `main.py` with `argon2` or `bcrypt`, switch `API_BASE_URL` in `src/main.jsx` from hardcoded `http://localhost:8000` to `import.meta.env.VITE_API_BASE_URL` (or an Nginx `/api` proxy), and add endpoints/UI to list and delete uploaded documents.
+2. **True token-by-token answer streaming:** Use Gemini streaming generation for the final answer.
+3. **Document management:** Add endpoints and a UI to list and delete uploaded documents.
 4. **OCR fallback for scanned PDFs:** Currently `extract_pdf_chunks` rejects image-only PDFs with `422` when `pypdf` finds no extractable text; adding a lightweight OCR fallback (e.g., Tesseract or PaddleOCR) would handle scanned docs cleanly.
 5. **Qdrant server mode + automated retrieval evals:** Move from local file-backed Qdrant to a `qdrant/qdrant` container in `docker-compose.yml` to support multiple backend workers, and add an evaluation suite measuring citation faithfulness and retrieval recall on sample PDFs.
