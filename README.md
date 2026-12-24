@@ -151,3 +151,7 @@ Single-query embedding is slightly faster on CPU due to host-to-GPU transfer ove
 3. **Document management:** Add endpoints and a UI to list and delete uploaded documents.
 4. **OCR fallback for scanned PDFs:** Currently `extract_pdf_chunks` rejects image-only PDFs with `422` when `pypdf` finds no extractable text; adding a lightweight OCR fallback (e.g., Tesseract or PaddleOCR) would handle scanned docs cleanly.
 5. **Qdrant server mode + automated retrieval evals:** Move from local file-backed Qdrant to a `qdrant/qdrant` container in `docker-compose.yml` to support multiple backend workers, and add an evaluation suite measuring citation faithfulness and retrieval recall on sample PDFs.
+
+## Vercel deployment
+
+See [DEPLOY_VERCEL.md](DEPLOY_VERCEL.md) for the single-project cloud setup and its limitations.

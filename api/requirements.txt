@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+python-multipart
+pypdf
+requests
+psycopg[binary]
+argon2-cffi>=23.1,<26

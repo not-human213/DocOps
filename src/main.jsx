@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ||
+  (["localhost", "127.0.0.1"].includes(window.location.hostname) ? "http://localhost:8000" : "/api");
 sessionStorage.removeItem("docops_auth"); // Remove credentials saved by older clients.
 
 class SessionExpired extends Error {}
