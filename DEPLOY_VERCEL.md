@@ -10,7 +10,6 @@ The root `vercel.json` defines a Vite frontend and a FastAPI backend using Verce
    ```text
    DATABASE_URL=postgresql://...
    GEMINI_API_KEY=your_google_ai_studio_key
-   GEMINI_MODEL=gemini-2.5-flash
    VITE_API_BASE_URL=/api
    ```
 

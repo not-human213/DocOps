@@ -39,7 +39,7 @@ RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L6-v2"
 DEVICE = os.getenv("DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
 
 QDRANT_PATH = Path(__file__).parent / "qdrant_data"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 AGENT_TOOL_DESCRIPTIONS = {
     "search_docs": "Search uploaded PDFs and return matching chunk IDs, filenames, and metadata; optionally include chunk text. Args: query (required), limit (optional, 1-20), document_id (optional), include_text (optional).",
@@ -52,8 +52,6 @@ def call_gemini(prompt: str, *, json_mode: bool = False) -> str:
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         raise RuntimeError("Set GEMINI_API_KEY in your local environment.")
-    if not re.fullmatch(r"[a-zA-Z0-9._-]+", GEMINI_MODEL):
-        raise RuntimeError("Invalid GEMINI_MODEL.")
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
     if json_mode:
         payload["generationConfig"] = {"responseMimeType": "application/json"}

@@ -26,6 +26,7 @@ hashes = PasswordHasher()
 dummy_hash = hashes.hash(secrets.token_bytes(32))
 SESSION_SECONDS = 28800
 EMBED_MODEL = "gemini-embedding-001"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def connect():
@@ -348,7 +349,7 @@ def answer_question(question, user_id):
         + json.dumps(context, ensure_ascii=False)
     )
     result = gemini(
-        os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        GEMINI_MODEL,
         "generateContent",
         {"contents": [{"parts": [{"text": prompt}]}]},
     )

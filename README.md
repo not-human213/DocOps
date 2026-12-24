@@ -50,7 +50,6 @@ flowchart LR
 2. Copy `.env.example` to `.env` and set your key locally:
    ```env
    GEMINI_API_KEY=your_key_here
-   GEMINI_MODEL=gemini-2.5-flash
    ```
 3. On a fresh clone, create the SQLite file before Compose binds it. This command preserves an existing database.
    ```bash
@@ -100,7 +99,6 @@ Vite serves the frontend on `http://localhost:5173`. Set `VITE_API_BASE_URL` bef
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | Required | Server-side Google AI Studio API key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model for agent and answer generation |
 | `DEVICE` | Auto (`cuda` if available, else `cpu`) | Device for `SentenceTransformer` and `CrossEncoder` |
 | `HF_TOKEN` | *(optional)* | HuggingFace token to avoid unauthenticated download rate limits |
 
